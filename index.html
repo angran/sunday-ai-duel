@@ -471,7 +471,16 @@ function heroSkills(h, dt) {
   if (h.kind === 'shark') {
     if (hit('KeyJ') && h.cd.j <= 0) {
       h.cd.j = 0.55; h.guitarT = 0.45; h.act = 0.2; h.actName = 'guitar'; SFX.guitar(); setPose(h, 'guitar', 0.45);
-      G.projs.push({ own: 'hero', kind: 'sound', x: h.x + h.face * 70, y: h.y - 70, vx: h.face * 430, vy: 0, g: 0, r: 22, grow: 70, dmg: 1.2, life: 0.7, max: 0.7, hits: new Set(), pierce: true, kx: h.face * 380, ky: -220, face: h.face });
+      // 声波朝前面最近的敌人方向发射（斜上打飞着的小鲨、斜下打矮骷髅），最多偏 60 度；前面没敌人就平着发
+      const sx0 = h.x + h.face * 70, sy0 = h.y - 70, SV = 430;
+      let a = 0, tgt = null, td = 1e9;
+      for (const e of G.enemies) {
+        if (e.dead || e.rise > 0 || e.noHit || e.flee || e.hidden) continue;
+        const dx = (e.x - h.x) * h.face; if (dx > -10 && dx < 700 && dx < td) { td = dx; tgt = e; }
+      }
+      if (tgt) a = clamp(Math.atan2((tgt.y - tgt.h * 0.5) - sy0, Math.max(30, Math.abs(tgt.x - sx0))), -1.05, 1.05);
+      const svx = h.face * Math.cos(a) * SV, svy = Math.sin(a) * SV;
+      G.projs.push({ own: 'hero', kind: 'sound', x: sx0, y: sy0, vx: svx, vy: svy, g: 0, r: 22, grow: 70, dmg: 1.2, life: 0.7, max: 0.7, hits: new Set(), pierce: true, kx: h.face * 380, ky: -220, face: h.face, ang: Math.atan2(svy, svx) });
     }
     if (hit('KeyK') && h.cd.k <= 0) {
       h.cd.k = 2.2; h.act = 0.4; h.actName = 'roar'; SFX.wave(); shake(4); setPose(h, 'slam', 0.5);
@@ -870,7 +879,8 @@ function level2() {
   lv.locked = () => boss.state === 'intro';
   lv.update = (dt) => {
     G.camX = 0;
-    if (boss.state === 'flee' && !lv.done) { lv.done = true; lv.endT = 3; banner('小鲨败下阵来，逃跑了！', '', 2.6); SFX.win(); G.pig.mood = 'scared'; bubble(G.pig, '呜……还有更厉害的！', 2.5); }
+    if (!lv.pigGone && boss.state !== 'intro') { lv.pigGone = true; G.pig.tx = W + 180; G.pig.mood = 'scared'; } // 公猪叫来老大后自己逃出画面，打赢才能追
+    if (boss.state === 'flee' && !lv.done) { lv.done = true; lv.endT = 3.2; banner('小鲨败下阵来，逃跑了！', '', 2.6); SFX.win(); G.pig.tx = W - 90; G.pig.mood = 'scared'; bubble(G.pig, '呜……还有更厉害的！', 3); } // 从右边探头回来
     if (lv.done) { lv.endT -= dt; if (lv.endT <= 0) levelClear(); }
     G.enemies = G.enemies.filter(e => !e.gone);
   };
@@ -884,6 +894,7 @@ function level3() {
   lv.locked = () => boss.state === 'intro';
   lv.update = (dt) => {
     G.camX = 0;
+    if (!lv.pigGone && boss.state !== 'intro') { lv.pigGone = true; G.pig.tx = W + 180; G.pig.mood = 'scared'; } // 公猪叫来小福后逃出画面
     if (lv.surviveT != null && !lv.done) {
       lv.surviveT -= dt;
       if (lv.surviveT <= 0) {
@@ -1165,8 +1176,10 @@ function drawProjs() {
       ctx.fillStyle = g; ctx.beginPath(); ctx.arc(x, p.y, p.r * 1.6, 0, 7); ctx.fill();
     } else if (p.kind === 'sound') {
       ctx.save(); ctx.strokeStyle = `rgba(255,240,140,${p.life / p.max})`; ctx.lineWidth = 5;
-      for (let i = 0; i < 3; i++) { ctx.beginPath(); const r = p.r - i * 14; if (r > 4) { ctx.arc(x - p.face * i * 10, p.y, r, p.face > 0 ? -1 : Math.PI - 1, p.face > 0 ? 1 : Math.PI + 1); ctx.stroke(); } }
-      txt('♪', x, p.y - p.r, 22, '#fff3a0'); ctx.restore();
+      const ang = p.ang != null ? p.ang : (p.face > 0 ? 0 : Math.PI); // 声波的弧线朝着飞的方向
+      ctx.translate(x, p.y); ctx.rotate(ang);
+      for (let i = 0; i < 3; i++) { ctx.beginPath(); const r = p.r - i * 14; if (r > 4) { ctx.arc(-i * 10, 0, r, -1, 1); ctx.stroke(); } }
+      ctx.restore(); txt('♪', x, p.y - p.r, 22, '#fff3a0');
     } else if (p.kind === 'wave') {
       const hh = p.hh * Math.min(1, (p.max - p.life) * 4 + 0.3) * Math.min(1, p.life * 2 + 0.2);
       ctx.save(); const g = ctx.createLinearGradient(0, GROUND - hh, 0, GROUND); g.addColorStop(0, '#e6f7ff'); g.addColorStop(0.3, '#4fb6ff'); g.addColorStop(1, '#1a5fd0');
