@@ -456,7 +456,15 @@ function heroSkills(h, dt) {
     }
     if (hit('KeyK') && h.cd.k <= 0 && !h.shield) {
       h.cd.k = 0.5; h.act = 0.15; h.actName = 'throw'; SFX.fire(); setPose(h, 'throw', 0.32);
-      G.projs.push({ own: 'hero', kind: 'fire', x: h.x + h.face * 50, y: h.y - 95, vx: h.face * 540, vy: -40, g: 160, r: 16, dmg: 1.6, life: 1.4, hits: new Set(), pierce: false });
+      // 火球瞄准前面最近的敌人身体中间（以前固定从高处往上飞，矮骷髅离得近会从头顶飞过去）
+      const fx = h.x + h.face * 50, fy = h.y - 70, FG = 160, FV = 540;
+      let fvy = 20, tgt = null, td = 1e9;
+      for (const e of G.enemies) {
+        if (e.dead || e.rise > 0 || e.noHit || e.flee || e.hidden) continue;
+        const dx = (e.x - h.x) * h.face; if (dx > -10 && dx < 650 && dx < td) { td = dx; tgt = e; }
+      }
+      if (tgt) { const t = Math.max(0.05, Math.abs(tgt.x - fx) / FV); fvy = clamp((tgt.y - tgt.h * 0.45 - fy - 0.5 * FG * t * t) / t, -420, 320); }
+      G.projs.push({ own: 'hero', kind: 'fire', x: fx, y: fy, vx: h.face * FV, vy: fvy, g: FG, r: 16, dmg: 1.6, life: 1.4, hits: new Set(), pierce: false });
     }
   }
   // ---- 浪涛鲨（带吉他） ----
@@ -816,7 +824,7 @@ function startLevel(i) {
 
 function level1() {
   // 地图 3300 宽，三段，每段打完一波才能往前走
-  const lv = { len: 3300, lock: 0, locked: true, wave: 0, cleared: false, endT: 0, introT: 1.6, arrowT: 0 };
+  const lv = { len: 3300, lock: 0, locked: true, wave: 0, cleared: false, endT: 0, introT: 1.6, arrowT: 0, pigRun: 1.4 }; // pigRun：骷髅出来后几秒，公猪从右边逃出画面
   const waves = [
     { at: 0, spawn: () => ['skel1', 'skel2', 'skel3', 'skel4'].forEach((s, k) => makeSkel(480 + k * 85, { img: s, rise: true })) }, // 原文：4 个骷髅小兵
     { at: 1150, spawn: () => { for (let k = 0; k < 4; k++) makeSkel(1150 + 1000 + k * 70); for (let k = 0; k < 3; k++) makeSkel(1150 - 60 - k * 70); } },
@@ -829,6 +837,8 @@ function level1() {
   lv.update = (dt) => {
     const h = hero();
     const alive = G.enemies.filter(e => !e.dead && !e.flee).length;
+    // 公猪招来骷髅后自己往右逃出画面，打完这一波才能追上（打的时候碰不到它）
+    if (lv.pigRun > 0) { lv.pigRun -= dt; if (lv.pigRun <= 0) { G.pig.tx = lv.lock + W + 180; G.pig.mood = 'scared'; } }
     if (lv.extra && alive <= 3) { lv.extra = 0; for (let k = 0; k < 4; k++) makeSkel(lv.lock - 40 - k * 60); }
     if (lv.locked && alive === 0 && !lv.extra) {
       lv.locked = false; lv.wave++;
@@ -842,7 +852,7 @@ function level1() {
       }
     }
     if (!lv.locked && lv.wave < waves.length && h.x > waves[lv.wave].at + 380) {
-      lv.locked = true; lv.lock = waves[lv.wave].at; waves[lv.wave].spawn(); SFX.help(); bubble(G.pig, '快来救我！', 1.5);
+      lv.locked = true; lv.lock = waves[lv.wave].at; waves[lv.wave].spawn(); SFX.help(); bubble(G.pig, '快来救我！', 1.5); lv.pigRun = 1.0;
     }
     // 镜头
     const target = lv.locked ? lv.lock : clamp(h.x - 380, 0, lv.len - W);
