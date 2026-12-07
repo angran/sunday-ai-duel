@@ -42,6 +42,33 @@ function loadAll(cb) {
     im.src = ASSETS[n];
   });
 }
+// 把狗的刀身和盾从图上拆下来，出招时单独挥刀、举盾（坐标是 dog 抠图 247×300 上量的）
+let DOG = null;
+function makeDogParts() {
+  const im = IMG.dog, w = im.width, h = im.height;
+  const mk = () => { const c = document.createElement('canvas'); c.width = w; c.height = h; return [c, c.getContext('2d')]; };
+  const [body, bx] = mk(); bx.drawImage(im, 0, 0); bx.clearRect(0, 176, 52, 62);   // 去掉刀身（刀柄留在爪子里）
+  const [blade, bl] = mk(); bl.drawImage(im, 0, 176, 52, 62, 0, 176, 52, 62);
+  const [bodyNS, bn] = mk(); bn.drawImage(body, 0, 0); bn.clearRect(192, 138, w - 192, 140); // 再去掉盾
+  const [shield, sh] = mk(); sh.drawImage(im, 192, 138, w - 192, 140, 192, 138, w - 192, 140);
+  DOG = { body, bodyNS, blade, shield, pivot: [50, 226], sc: [220, 205] };
+}
+// 画狗：身体 + 按角度转的刀 + 举起的盾。(ox, oy) 是图左上角，k 是缩放
+function drawDogParts(c, ox, oy, k, blade, shieldUp, shieldShake, lift = 0) {
+  const P = (x, y) => [ox + x * k, oy + y * k];
+  const iw = DOG.body.width * k, ih = DOG.body.height * k;
+  c.drawImage(shieldUp > 0 ? DOG.bodyNS : DOG.body, ox, oy, iw, ih);
+  if (shieldUp > 0) { // 盾往前举、往上抬、放大一点
+    const [cx, cy] = P(DOG.sc[0], DOG.sc[1]);
+    c.save(); c.translate(cx + 30 * k * shieldUp, cy - 22 * k * shieldUp + shieldShake); c.rotate(-0.18 * shieldUp); c.scale(1 + 0.18 * shieldUp, 1 + 0.18 * shieldUp);
+    c.drawImage(DOG.shield, -DOG.sc[0] * k, -DOG.sc[1] * k, iw, ih); c.restore();
+  }
+  const [px, py] = P(DOG.pivot[0], DOG.pivot[1]);
+  // lift：出招时刀举高、变大、带火光（0 = 原位）
+  c.save(); c.translate(px + 26 * k * lift, py - 80 * k * lift); c.rotate(blade); c.scale(1 + 0.7 * lift, 1 + 0.7 * lift);
+  if (lift > 0.05) { c.shadowColor = '#ff7a00'; c.shadowBlur = 22 * lift; }
+  c.drawImage(DOG.blade, -DOG.pivot[0] * k, -DOG.pivot[1] * k, iw, ih); c.restore();
+}
 
 // ---------- 设定（身高照 故事起始参数.md） ----------
 const HEROES = {
@@ -167,9 +194,12 @@ function newParty() {
     const d = HEROES[k];
     return { kind: k, d, x: 160, y: GROUND, vx: 0, vy: 0, face: 1, hp: d.hp, maxHp: d.hp, down: false,
              cd: { j: 0, k: 0, l: 0 }, inv: 0, invis: 0, shield: false, dash: 0, dashHit: null, act: 0, actName: '',
-             hopT: 0, walkT: 0, zapCd: 0, guitarT: 0, squash: 0, onGround: true, hurtT: 0 };
+             hopT: 0, walkT: 0, zapCd: 0, guitarT: 0, squash: 0, onGround: true, hurtT: 0,
+             pose: '', poseT: 0, poseMax: 1, trail: [], roll: 0 };
   });
 }
+// 动作姿势：按键后一小段时间里身体怎么动（前倾、后仰、转圈、拉长压扁）
+function setPose(h, name, dur) { h.pose = name; h.poseT = dur; h.poseMax = dur; }
 const hero = () => G.party[G.active];
 function heroDims(h) { const hM = h.d.hM; return { w: sprW(h.d.img, hM), h: sprH(h.d.img, hM) }; }
 function heroBox(h) { const d = heroDims(h); const bw = d.w * (h.kind === 'ball' ? 0.8 : 0.55); return { x: h.x - bw / 2, y: h.y - d.h * 0.92, w: bw, h: d.h * 0.92 }; }
@@ -267,9 +297,9 @@ function hurtHero(h, dmg, fromX, kind = 'melee') {
   if (h.shield && fromFront) {
     dmg *= 0.2; SFX.block(); puff(h.x + h.face * 40, h.y - 80, 8, '#ffd27a', 200, 5, 0.4);
     floatText(h.x + h.face * 40, h.y - heroDims(h).h - 10, '挡住！', '#ffd27a', 20);
-    h.vx = -h.face * 120;
+    h.vx = -h.face * 120; setPose(h, 'block', 0.22);
   } else {
-    h.vx = Math.sign(h.x - fromX || -h.face) * 320; h.vy = -260; h.onGround = false;
+    h.vx = Math.sign(h.x - fromX || -h.face) * 320; h.vy = -260; h.onGround = false; setPose(h, 'hurt', 0.4);
   }
   dmg *= DIFF[G.diff].taken;
   h.hp -= dmg; h.inv = 0.8; h.hurtT = 0.15; SFX.hurt(); shake(5);
@@ -286,7 +316,7 @@ function switchHero(i, forced = false) {
   const old = hero(), nh = G.party[i];
   nh.x = old.x; nh.y = old.y; nh.vx = 0; nh.vy = old.vy; nh.face = old.face; nh.inv = 0.6; nh.onGround = old.onGround;
   nh.shield = false; nh.dash = 0; nh.invis = 0;
-  G.active = i; G.switchCd = 0.35; SFX.switch();
+  G.active = i; G.switchCd = 0.35; SFX.switch(); setPose(nh, 'enter', 0.3); nh.trail = [];
   puff(nh.x, nh.y - 60, 18, nh.d.color, 240, 7, 0.5);
   floatText(nh.x, nh.y - heroDims(nh).h - 16, nh.d.name + '，上！', nh.d.color, 24);
 }
@@ -307,30 +337,30 @@ function heroSkills(h, dt) {
   if (h.kind === 'dog') {
     h.shield = down('KeyL') && h.onGround;
     if (hit('KeyJ') && h.cd.j <= 0 && !h.shield) {
-      h.cd.j = 0.32; h.act = 0.18; h.actName = 'slash'; SFX.slash();
-      G.effects.push({ kind: 'slash', x: h.x + h.face * 55, y: h.y - 75, face: h.face, t: 0.18, max: 0.18, r: 60, color: '#fff' });
+      h.cd.j = 0.32; h.act = 0.18; h.actName = 'slash'; SFX.slash(); setPose(h, 'slash', 0.3);
+      G.effects.push({ kind: 'slash', x: h.x + h.face * 55, y: h.y - 75, face: h.face, t: 0.22, max: 0.22, r: 70, color: '#ffc04d' });
       const reach = { x: h.face > 0 ? h.x : h.x - 110, y: h.y - 140, w: 110, h: 140 };
       for (const e of G.enemies) if (!e.dead && overlap(reach, enemyBox(e))) {
         if (damageEnemy(e, 2.2, h.face * 260, -200) && e.type === 'skel' && e.dead) floatText(e.x, e.y - e.h, '砍飞！', '#fff', 20);
       }
     }
     if (hit('KeyK') && h.cd.k <= 0 && !h.shield) {
-      h.cd.k = 0.5; h.act = 0.15; h.actName = 'throw'; SFX.fire();
+      h.cd.k = 0.5; h.act = 0.15; h.actName = 'throw'; SFX.fire(); setPose(h, 'throw', 0.32);
       G.projs.push({ own: 'hero', kind: 'fire', x: h.x + h.face * 50, y: h.y - 95, vx: h.face * 540, vy: -40, g: 160, r: 16, dmg: 1.6, life: 1.4, hits: new Set(), pierce: false });
     }
   }
   // ---- 浪涛鲨（带吉他） ----
   if (h.kind === 'shark') {
     if (hit('KeyJ') && h.cd.j <= 0) {
-      h.cd.j = 0.55; h.guitarT = 0.45; h.act = 0.2; h.actName = 'guitar'; SFX.guitar();
+      h.cd.j = 0.55; h.guitarT = 0.45; h.act = 0.2; h.actName = 'guitar'; SFX.guitar(); setPose(h, 'guitar', 0.45);
       G.projs.push({ own: 'hero', kind: 'sound', x: h.x + h.face * 70, y: h.y - 70, vx: h.face * 430, vy: 0, g: 0, r: 22, grow: 70, dmg: 1.2, life: 0.7, max: 0.7, hits: new Set(), pierce: true, kx: h.face * 380, ky: -220, face: h.face });
     }
     if (hit('KeyK') && h.cd.k <= 0) {
-      h.cd.k = 2.2; h.act = 0.4; h.actName = 'roar'; SFX.wave(); shake(4);
+      h.cd.k = 2.2; h.act = 0.4; h.actName = 'roar'; SFX.wave(); shake(4); setPose(h, 'slam', 0.5);
       G.projs.push({ own: 'hero', kind: 'wave', x: h.x + h.face * 40, y: GROUND, vx: h.face * 390, vy: 0, g: 0, r: 60, hh: 120, dmg: 2.5, life: 1.3, max: 1.3, hits: new Set(), pierce: true, kx: h.face * 320, ky: -620, face: h.face });
     }
     if (hit('KeyL') && h.cd.l <= 0) {
-      h.cd.l = 6; h.act = 0.5; h.actName = 'roar'; SFX.roar(); shake(3);
+      h.cd.l = 6; h.act = 0.5; h.actName = 'roar'; SFX.roar(); shake(3); setPose(h, 'roar', 0.7);
       G.effects.push({ kind: 'roar', x: h.x + h.face * 40, y: h.y - 70, face: h.face, t: 0.6, max: 0.6 });
       for (const e of G.enemies) {
         const dx = (e.x - h.x) * h.face;
@@ -341,7 +371,7 @@ function heroSkills(h, dt) {
   // ---- 滚球 ----
   if (h.kind === 'ball') {
     if (hit('KeyJ') && h.cd.j <= 0 && h.dash <= 0) {
-      h.cd.j = 0.6; h.dash = 0.28; h.dashHit = new Set(); h.dashDmg = 2.4; SFX.roll();
+      h.cd.j = 0.6; h.dash = 0.28; h.dashHit = new Set(); h.dashDmg = 2.4; SFX.roll(); setPose(h, 'dash', 0.32);
     }
     if (hit('KeyK') && h.cd.k <= 0) {
       h.cd.k = 1.8;
@@ -352,9 +382,9 @@ function heroSkills(h, dt) {
         h.x = e.x + side * (e.w * 0.3 + 80); h.y = Math.min(GROUND, e.boss && !e.onGround ? e.y : GROUND); h.face = -side;
         h.vy = 0; h.dash = 0.18; h.dashHit = new Set(); h.dashDmg = 3.2; h.warpTarget = e;
       } else { h.x += h.face * 200; }
-      puff(h.x, h.y - 70, 16, '#46d0ff', 220, 6, 0.4);
+      puff(h.x, h.y - 70, 16, '#46d0ff', 220, 6, 0.4); setPose(h, 'warp', 0.35); h.trail = [];
     }
-    if (hit('KeyL') && h.cd.l <= 0) { h.cd.l = 8; h.invis = 3; SFX.warp(); floatText(h.x, h.y - 160, '隐身！', '#9fe3ff', 22); }
+    if (hit('KeyL') && h.cd.l <= 0) { h.cd.l = 8; h.invis = 3; SFX.warp(); setPose(h, 'vanish', 0.4); floatText(h.x, h.y - 160, '隐身！', '#9fe3ff', 22); }
     // 冲撞过程中撞到谁
     if (h.dash > 0) {
       h.vx = h.face * 680; h.dash -= dt;
@@ -390,6 +420,7 @@ function updateHero(h, dt, locked) {
   h.inv = Math.max(0, h.inv - dt); h.invis = Math.max(0, h.invis - dt); h.act = Math.max(0, h.act - dt);
   h.guitarT = Math.max(0, h.guitarT - dt); h.hurtT = Math.max(0, h.hurtT - dt); h.squash = Math.max(0, h.squash - dt);
   for (const k in h.cd) h.cd[k] = Math.max(0, h.cd[k] - dt);
+  h.poseT = Math.max(0, h.poseT - dt); if (h.poseT <= 0) h.pose = '';
   if (h.down) return;
   let mx = 0;
   if (!locked) {
@@ -404,11 +435,12 @@ function updateHero(h, dt, locked) {
   }
   // 浪涛鲨在陆地上只能蹦着走（原文）
   if (h.kind === 'shark' && mx && h.onGround && !locked) { h.vy = -240; h.onGround = false; }
-  if (!locked && hit('KeyW', 'Space', 'ArrowUp') && h.onGround) { h.vy = -h.d.jump; h.onGround = false; tone(400, 0.12, 'square', 0.1, 800); }
+  if (!locked && hit('KeyW', 'Space', 'ArrowUp') && h.onGround) { h.vy = -h.d.jump; h.onGround = false; tone(400, 0.12, 'square', 0.1, 800); setPose(h, 'jump', 0.16); }
   if (!locked) heroSkills(h, dt);
   // 物理
   const wasAir = !h.onGround, vyBefore = h.vy;
   h.vy += 1800 * dt; h.x += h.vx * dt; h.y += h.vy * dt;
+  if (h.kind === 'ball') h.roll += h.vx * dt / (heroDims(h).w * 0.42); // 真的滚起来
   if (h.y >= GROUND) { if (wasAir && vyBefore > 400) { h.squash = 0.15; puff(h.x, GROUND, 6, '#c8b28a', 120, 5, 0.4, 1); } h.y = GROUND; h.vy = 0; h.onGround = true; }
   // 火焰刀盾狗：从上面落到敌人头上 = 踩扁（原文）
   if (h.kind === 'dog' && vyBefore > 150) {
@@ -869,9 +901,11 @@ function drawSprite(name, x, feetY, hM, face, o = {}) {
   const sx = o.sx || 1, sy = o.sy || 1;
   ctx.save(); ctx.translate(x, feetY);
   if (o.alpha != null) ctx.globalAlpha = o.alpha;
+  if (o.frot) ctx.rotate(o.frot); // 绕脚底转（前倾、后仰）
   if (o.rot) { ctx.translate(0, -h / 2); ctx.rotate(o.rot); ctx.translate(0, h / 2); }
   ctx.scale(face < 0 ? -sx : sx, sy);
-  ctx.drawImage(o.flash ? FLASH[name] : im, -w / 2, -h, w, h);
+  if (o.parts && !o.flash) o.parts(ctx, -w / 2, -h, w / im.width);
+  else ctx.drawImage(o.flash ? FLASH[name] : im, -w / 2, -h, w, h);
   ctx.restore();
 }
 function shadow(x, y, w, air = 0) {
@@ -881,24 +915,83 @@ function shadow(x, y, w, air = 0) {
 function stars(x, y, t) {
   for (let i = 0; i < 3; i++) { const a = t * 5 + i * 2.1; txt('★', x + Math.cos(a) * 26, y + Math.sin(a) * 8, 16, '#ffe14d', 'center', '#7a5a00', 3); }
 }
+// 每个按键对应的身体动作。frot = 绕脚底前倾(+)/后仰(-)，rot = 绕身体中心转，dx/dy = 位移，sx/sy = 拉长压扁
+function heroPose(h) {
+  const P = { dx: 0, dy: 0, sx: 1, sy: 1, frot: 0, rot: 0, trail: false, blade: 0, shield: 0, shake: 0, lift: 0 }; // blade: 刀转的角度（顺时针，0 = 原图位置）
+  const f = h.face, t = G.t;
+  const p = h.poseMax ? 1 - h.poseT / h.poseMax : 1; // 动作进度 0→1
+  const moving = Math.abs(h.vx) > 20 && h.onGround;
+  // 站着：轻轻呼吸
+  if (h.onGround && !moving) { P.sy = 1 + Math.sin(t * 3) * 0.02; P.sx = 1 - Math.sin(t * 3) * 0.01; }
+  // 走路
+  if (moving && h.kind === 'dog') { P.dy = -Math.abs(Math.sin(t * 14)) * 8; P.frot = 0.06 * f + Math.sin(t * 14) * 0.06; P.blade = Math.sin(t * 14) * 0.25; }
+  // 空中：上升拉长、下落前倾
+  if (!h.onGround) {
+    if (h.kind === 'shark') P.frot = clamp(h.vy / 1000, -0.35, 0.35) * f; // 蹦的时候鼻子先上后下
+    else if (h.vy < 0) { P.sx = 0.92; P.sy = 1.1; P.frot = -0.08 * f; }
+    else { P.frot = 0.12 * f; if (h.kind === 'dog' && h.vy > 150) { P.sy = 0.94; P.sx = 1.06; P.frot = 0.2 * f; P.blade = 1.2; P.lift = 0.5; } } // 狗下落准备踩，刀举起来
+    if (h.kind === 'dog' && h.vy < 0) P.blade = 0.6;
+  }
+  if (h.kind === 'ball') P.rot = h.roll; // 滚球一直在滚
+  if (h.shield) { P.sy = 0.9; P.sx = 1.05; P.frot = -0.08 * f; P.dx = -4 * f; P.shield = 1; P.blade = -0.3; } // 举盾：盾举到前面、蹲低
+  switch (h.pose) {
+    case 'jump': P.sx = 0.82; P.sy = 1.22; break;
+    case 'slash': { // 先往后抡，再往前砍
+      if (p < 0.25) { const k = p / 0.25; P.frot = -0.32 * f * k; P.dx = -8 * f * k; P.sy = 1.05; P.blade = 0.9 * k; P.lift = k; } // 刀举过头顶
+      else { const k = (p - 0.25) / 0.75; const a = k < 0.35 ? lerp(-0.32, 0.42, ease(k / 0.35)) : 0.42 * (1 - ease((k - 0.35) / 0.65));
+        P.blade = k < 0.3 ? lerp(0.9, 3.4, ease(k / 0.3)) : 3.4 * (1 - ease((k - 0.3) / 0.7)); // 从头顶往前劈下来
+        P.lift = k < 0.3 ? 1 - 0.4 * ease(k / 0.3) : 0.6 * (1 - ease((k - 0.3) / 0.7));
+        P.frot = a * f; P.dx = 26 * f * Math.sin(Math.min(1, k * 1.6) * Math.PI); P.sx = 1.1; P.sy = 0.94; P.trail = k < 0.6; }
+      break;
+    }
+    case 'throw': { // 后仰蓄力，再往前推出去
+      if (p < 0.35) { const k = p / 0.35; P.frot = -0.24 * f * k; P.dx = -10 * f * k; P.blade = 1.2 * ease(k); P.lift = 0.8 * ease(k); } // 刀举起来蓄火
+      else { const k = (p - 0.35) / 0.65; P.frot = 0.26 * f * (1 - k); P.dx = 16 * f * (1 - k); P.sx = 1 + 0.12 * (1 - k); P.sy = 1 - 0.06 * (1 - k);
+        P.blade = k < 0.25 ? lerp(1.2, 2.3, k / 0.25) : 2.3 * (1 - ease((k - 0.25) / 0.75)); P.lift = k < 0.2 ? lerp(0.8, 0.15, k / 0.2) : 0.15 * (1 - k); } // 往前一指，火球飞出去
+      break;
+    }
+    case 'guitar': P.frot = Math.sin(t * 30) * 0.14 - 0.08 * f; P.dy = -Math.abs(Math.sin(t * 30)) * 8; break; // 摇头弹吉他
+    case 'slam': { // 立起来，再狠狠拍向地面掀起浪
+      if (p < 0.4) { const k = ease(p / 0.4); P.frot = -0.42 * f * k; P.dy = -26 * k; P.sy = 1 + 0.12 * k; P.sx = 1 - 0.06 * k; }
+      else { const k = (p - 0.4) / 0.6; P.frot = (k < 0.25 ? lerp(-0.42, 0.3, k / 0.25) : 0.3 * (1 - (k - 0.25) / 0.75)) * f;
+        if (k < 0.4) { P.sx = 1.22 - k * 0.5; P.sy = 0.8 + k * 0.5; } P.trail = k < 0.3; }
+      break;
+    }
+    case 'roar': { // 先缩一下，再仰头大吼、全身发抖
+      if (p < 0.18) { P.sy = 0.88; P.sx = 1.06; }
+      else { const k = (p - 0.18) / 0.82; const s = 1 + 0.16 * Math.sin(Math.min(1, k * 1.4) * Math.PI / 2) * (1 - k * 0.6);
+        P.sx = s; P.sy = s; P.frot = -0.24 * f * (1 - k); P.dx = Math.sin(t * 70) * 3; }
+      break;
+    }
+    case 'dash': P.sx = 1.2; P.sy = 0.84; P.dy = 4; P.trail = true; break; // 压扁冲出去
+    case 'warp': { const k = ease(p); P.sx = P.sy = 0.2 + 0.8 * k; P.rot += (1 - k) * Math.PI * 3 * f; P.trail = true; break; } // 转着冒出来
+    case 'vanish': { const s = 1 + 0.25 * Math.sin(p * Math.PI); P.sx = s; P.sy = s; break; }
+    case 'block': P.frot = -0.2 * f * (1 - p); P.dx = -10 * f * (1 - p); P.sy = 0.86; P.sx = 1.08; if (h.kind === 'dog') { P.shield = 1; P.shake = Math.sin(t * 90) * 5 * (1 - p); } break;
+    case 'hurt': P.frot = -0.38 * f * (1 - ease(p)); P.sx = 1.08; P.sy = 0.9; break; // 被打得往后仰
+    case 'enter': { const k = ease(p); P.sx = P.sy = 0.5 + 0.5 * k; P.dy = -30 * Math.sin(k * Math.PI); break; } // 换人时蹦出来
+  }
+  if (h.squash > 0) { P.sx *= 1.15; P.sy *= 0.86; }
+  if (h.dash > 0 && h.pose !== 'warp') P.trail = true;
+  return P;
+}
 function drawHero(h) {
   const d = heroDims(h); const x = h.x - G.camX;
   shadow(x, h.y, d.w, GROUND - h.y);
-  let sx = 1, sy = 1, rot = 0, yOff = 0;
-  const moving = Math.abs(h.vx) > 20 && h.onGround;
-  if (moving && h.kind === 'dog') yOff = -Math.abs(Math.sin(G.t * 14)) * 5;
-  if (h.squash > 0) { sx = 1.15; sy = 0.86; }
-  if (h.act > 0) { sx *= 1.06; sy *= 0.95; }
-  if (h.kind === 'ball') { if (h.dash > 0) rot = (G.t * 25) * h.face; else if (Math.abs(h.vx) > 20) rot = Math.sin(G.t * 10) * 0.12; }
-  if (h.kind === 'shark' && !h.onGround) { sx = 0.94; sy = 1.08; }
+  const P = heroPose(h);
+  const sx = P.sx, sy = P.sy, rot = P.rot, yOff = P.dy;
   const alpha = h.invis > 0 ? 0.25 + Math.sin(G.t * 20) * 0.08 : (h.inv > 0 && Math.floor(G.t * 20) % 2 ? 0.5 : 1);
+  // 残影：砍、冲、拍浪时身后留几道影子，动作更明显
+  const dogParts = (bl, shU, shk, lf) => h.kind === 'dog' && DOG ? (c, ox, oy, k) => drawDogParts(c, ox, oy, k, bl, shU, shk, lf) : null;
+  if (P.trail && !G.paused) h.trail.push({ x: h.x + P.dx, y: h.y + yOff, sx, sy, rot, frot: P.frot, blade: P.blade, lift: P.lift, a: 0.45 });
+  for (const g of h.trail) drawSprite(h.d.img, g.x - G.camX, g.y, h.d.hM, h.face, { sx: g.sx, sy: g.sy, rot: g.rot, frot: g.frot, alpha: g.a * alpha, parts: dogParts(g.blade, 0, 0, g.lift) });
+  if (!G.paused) { for (const g of h.trail) g.a -= 0.07; h.trail = h.trail.filter(g => g.a > 0).slice(-6); }
   // 浪涛鲨弹吉他时，吉他出现在旁边（原文：吉他打架时才出现）
   if (h.kind === 'shark' && h.guitarT > 0) drawSprite('guitar', x + h.face * 55, h.y - 10, 1.6 * 0.75, h.face, { rot: Math.sin(G.t * 40) * 0.08 * h.face, alpha });
   if (h.kind === 'ball' && h.invis <= 0) { // 蓝线发光
     ctx.save(); ctx.globalAlpha = 0.25 + Math.sin(G.t * 6) * 0.1; ctx.fillStyle = '#46d0ff';
     ctx.beginPath(); ctx.arc(x, h.y - d.h / 2, d.w * 0.52, 0, 7); ctx.fill(); ctx.restore();
   }
-  drawSprite(h.d.img, x, h.y + yOff, h.d.hM, h.face, { sx, sy, rot, alpha, flash: h.hurtT > 0 });
+  drawSprite(h.d.img, x + P.dx, h.y + yOff, h.d.hM, h.face, { sx, sy, rot, frot: P.frot, alpha, flash: h.hurtT > 0, parts: dogParts(P.blade, P.shield, P.shake, P.lift) });
   if (h.shield) { // 举盾：前面一道金色护罩
     ctx.save(); ctx.strokeStyle = 'rgba(255,210,122,0.9)'; ctx.lineWidth = 8; ctx.shadowColor = '#ffb000'; ctx.shadowBlur = 16;
     ctx.beginPath(); ctx.arc(x + h.face * 20, h.y - 75, 85, h.face > 0 ? -0.9 : Math.PI - 0.9, h.face > 0 ? 0.9 : Math.PI + 0.9); ctx.stroke(); ctx.restore();
@@ -976,7 +1069,7 @@ function drawEffects() {
   for (const e of G.effects) {
     const k = e.t / e.max;
     if (e.kind === 'slash') {
-      const x = e.x - G.camX; ctx.save(); ctx.strokeStyle = e.color; ctx.globalAlpha = k; ctx.lineWidth = 7; ctx.lineCap = 'round';
+      const x = e.x - G.camX; ctx.save(); ctx.strokeStyle = e.color; ctx.globalAlpha = k; ctx.lineWidth = 12; ctx.lineCap = 'round'; ctx.shadowColor = '#ff6a00'; ctx.shadowBlur = 14;
       ctx.beginPath(); const a0 = e.face > 0 ? -1.3 : Math.PI - 1.3 + 2.6 * 0; ctx.arc(x - e.face * e.r * 0.5, e.y, e.r, e.face > 0 ? -1.2 : Math.PI - 1.2 + 0, e.face > 0 ? 1.2 : Math.PI + 1.2); ctx.stroke(); ctx.restore();
     } else if (e.kind === 'zap') {
       ctx.save(); ctx.strokeStyle = '#7fe7ff'; ctx.lineWidth = 3; ctx.shadowColor = '#46d0ff'; ctx.shadowBlur = 10; ctx.globalAlpha = k;
@@ -1197,7 +1290,7 @@ window.__game = {
 };
 ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
 txt('加载中……', W / 2, H / 2, 30, '#fff');
-loadAll(() => { setSong('calm'); requestAnimationFrame(frame); });
+loadAll(() => { makeDogParts(); setSong('calm'); requestAnimationFrame(frame); });
 </script>
 </body>
 </html>
