@@ -301,6 +301,7 @@ const G = {
   enemies: [], projs: [], parts: [], texts: [], bubbles: [], effects: [],
   pig: null, banner: null, paused: false, help: false, god: false,
   lv: null, // 当前关卡的状态
+  hitStop: 0, combo: { n: 0, t: 0, pop: 0 }, hurtFlash: 0, // 打击感：打中停顿、连击、挨打红边
 };
 
 function newParty() {
@@ -332,6 +333,9 @@ function floatText(x, y, text, color = '#fff', size = 22, life = 1.0) { G.texts.
 function bubble(target, text, dur = 2, opts = {}) { G.bubbles = G.bubbles.filter(b => b.target !== target); G.bubbles.push({ target, text, t: dur, max: dur, ...opts }); }
 function banner(text, sub = '', dur = 2.5, color = '#ffe14d') { G.banner = { text, sub, t: dur, max: dur, color }; }
 function shake(n) { G.shake = Math.max(G.shake, n); }
+// 打击感：打中的一瞬间画面停一下（最多 0.1 秒）；手机上震一下（安卓才支持）
+function hitStop(t) { G.hitStop = Math.max(G.hitStop, Math.min(0.1, t)); }
+function buzz(ms) { if (TOUCH && navigator.vibrate) try { navigator.vibrate(ms); } catch (_) {} }
 
 // ---------- 敌人 ----------
 function makeSkel(x, opts = {}) {
@@ -356,6 +360,13 @@ function damageEnemy(e, dmg, kx = 0, ky = 0, src = '') {
   if (!e.boss) e.stun = Math.max(e.stun, 0.25);
   puff(e.x, e.y - e.h * 0.55, 6, mult > 1 ? '#ffe14d' : '#fff', 220, 5, 0.35);
   SFX.hit();
+  // 打击感：头上冒伤害数字（×10 取整，好认）、打中处一圈火花、画面停顿、连击 +1
+  const big = dmg >= 5 || mult > 1, kill = e.hp <= 0 && !e.boss;
+  floatText(e.x + rand(-30, 30), e.y - e.h - 6 - rand(0, 28), String(Math.max(1, Math.round(dmg * 10))), mult > 1 ? '#ffe14d' : big ? '#ffb347' : '#ffffff', big ? 32 : 22, 0.75);
+  G.effects.push({ kind: 'impact', x: e.x - Math.sign(kx || 1) * e.w * 0.18, y: e.y - e.h * 0.55, t: 0.16, max: 0.16, big, rot: rand(0, 1) });
+  hitStop(kill ? 0.075 : big ? 0.07 : 0.035);
+  G.combo.n++; G.combo.t = 1.8; G.combo.pop = 0.15;
+  if (big || kill) buzz(big ? 30 : 15);
   if (e.hp <= 0) killEnemy(e, kx, ky);
   return true;
 }
@@ -417,6 +428,7 @@ function hurtHero(h, dmg, fromX, kind = 'melee') {
   }
   dmg *= DIFF[G.diff].taken;
   h.hp -= dmg; h.inv = 0.8; h.hurtT = 0.15; SFX.hurt(); shake(5);
+  if (h.shield && fromFront) buzz(20); else { G.combo.n = 0; G.combo.t = 0; G.hurtFlash = 0.35; hitStop(0.06); buzz(70); }
   if (h.hp <= 0) {
     h.hp = 0; h.down = true; floatText(h.x, h.y - heroDims(h).h - 20, h.d.name + ' 倒下了！', '#ff6b6b', 24, 1.6);
     const next = G.party.findIndex((p, i) => !p.down && i !== G.active);
@@ -831,6 +843,7 @@ const LEVELS = [
 function startLevel(i) {
   G.level = i; G.scene = 'level'; G.enemies = []; G.projs = []; G.parts = []; G.texts = []; G.bubbles = []; G.effects = [];
   G.party = newParty(); G.active = 0; G.camX = 0; G.t = 0; G.switchCd = 0;
+  G.hitStop = 0; G.combo = { n: 0, t: 0, pop: 0 }; G.hurtFlash = 0;
   const L = LEVELS[i]; setSong(L.song);
   banner(L.name, i === 0 ? '把骷髅小兵打散，追上南靖公猪！' : i === 1 ? '打败会飞的小鲨！' : '小福速度非常快……', 2.8);
   if (i === 0) G.lv = level1(); else if (i === 1) G.lv = level2(); else G.lv = level3();
@@ -956,6 +969,9 @@ function update(dt) {
     if (hit('KeyP', 'Escape') && G.scene === 'level') G.paused = !G.paused;
     if (hit('KeyH')) { G.help = !G.help; G.paused = G.help; }
     if (G.paused) { G.t -= dt; endFrame(); return; }
+    if (G.hitStop > 0) { G.hitStop -= dt; G.t -= dt; return; }
+    if (G.combo.t > 0) { G.combo.t -= dt; if (G.combo.t <= 0) G.combo.n = 0; }
+    G.combo.pop = Math.max(0, G.combo.pop - dt); G.hurtFlash = Math.max(0, G.hurtFlash - dt);
     G.switchCd -= dt;
     const locked = G.scene === 'clear' || (typeof G.lv.locked === 'function' ? G.lv.locked() : false) || (G.level === 0 && G.t < 0.8);
     if (!locked) {
@@ -1218,6 +1234,11 @@ function drawEffects() {
       const x = e.x - G.camX; ctx.save(); ctx.strokeStyle = `rgba(160,230,255,${k})`; ctx.lineWidth = 5;
       for (let i = 0; i < 4; i++) { const r = (1 - k) * 300 + i * 30; ctx.beginPath(); ctx.arc(x, e.y, r, e.face > 0 ? -0.6 : Math.PI - 0.6, e.face > 0 ? 0.6 : Math.PI + 0.6); ctx.stroke(); }
       txt('吼——！', x + e.face * 80, e.y - 70, 26, '#bff0ff'); ctx.restore();
+    } else if (e.kind === 'impact') { // 打中处一圈放射线 + 白点
+      const x = e.x - G.camX, r = (e.big ? 50 : 32) * (1.25 - k * 0.55);
+      ctx.save(); ctx.globalAlpha = k; ctx.strokeStyle = e.big ? '#ffd23a' : '#ffffff'; ctx.lineWidth = e.big ? 5 : 3; ctx.lineCap = 'round';
+      for (let i = 0; i < 8; i++) { const a = e.rot + i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(x + Math.cos(a) * r * 0.4, e.y + Math.sin(a) * r * 0.4); ctx.lineTo(x + Math.cos(a) * r, e.y + Math.sin(a) * r); ctx.stroke(); }
+      ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(x, e.y, r * 0.32 * k, 0, 7); ctx.fill(); ctx.restore();
     } else if (e.kind === 'tail') {
       const x = e.x - G.camX; ctx.save(); ctx.strokeStyle = `rgba(255,255,255,${k})`; ctx.lineWidth = 6;
       ctx.beginPath(); ctx.ellipse(x, e.y, 130, 40, 0, 0, 7); ctx.stroke(); ctx.restore();
@@ -1286,6 +1307,17 @@ function drawHud() {
   }
   if (G.level === 2 && G.lv.surviveT != null && !G.lv.done) txt('坚持 ' + Math.ceil(G.lv.surviveT) + ' 秒', W - 185, 66, 26, '#ffe14d');
   if (G.level === 0 && G.lv && !G.lv.locked && G.lv.wave < 3 && Math.floor(G.t * 2) % 2) txt('追！→', W - 70, H / 2, 34, '#fff');
+  // 连击：3 下起显示，越多颜色越热；下面一条是剩余时间（1.8 秒内不接着打就断）
+  if (G.combo.n >= 3) {
+    const c = G.combo.n >= 20 ? '#ff5a5a' : G.combo.n >= 10 ? '#ffb347' : '#ffe14d', sc = 1 + G.combo.pop * 2.5;
+    ctx.save(); ctx.translate(W - 24, 112); ctx.scale(sc, sc); txt('连击 ×' + G.combo.n, 0, 0, 30, c, 'right', '#000', 6); ctx.restore();
+    ctx.fillStyle = '#0008'; ctx.fillRect(W - 144, 132, 120, 6); ctx.fillStyle = c; ctx.fillRect(W - 144, 132, 120 * G.combo.t / 1.8, 6);
+  }
+  if (G.hurtFlash > 0) { // 挨打时画面四周闪红
+    const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.62);
+    g.addColorStop(0, 'rgba(255,0,0,0)'); g.addColorStop(1, `rgba(255,0,0,${0.55 * G.hurtFlash / 0.35})`);
+    ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  }
 }
 function drawBanner() {
   const b = G.banner; if (!b) return;
