@@ -401,7 +401,7 @@ function updateSkel(e, dt) {
       const reach = { x: e.face > 0 ? e.x : e.x - 55, y: e.y - e.h * 0.8, w: 55, h: e.h * 0.8 };
       SFX.slash(); G.effects.push({ kind: 'slash', x: e.x + e.face * 30, y: e.y - e.h * 0.5, face: e.face, t: 0.15, max: 0.15, r: 30, color: '#ddd' });
       if (overlap(reach, heroBox(h))) hurtHero(h, 1, e.x, 'melee');
-      e.atkCd = rand(1.1, 1.9);
+      e.atkCd = rand(1.1, 1.9); e.strike = 0.22;
     }
   } else if (!canSee) {
     // 看不见：乱走
@@ -802,7 +802,7 @@ function updateXiaofu(e, dt) {
         // 手里发出冲击波
         tone(300, 0.3, 'sawtooth', 0.15, 900);
         G.projs.push({ own: 'enemy', kind: 'shock', x: e.x + e.face * 50, y: e.y - e.h * 0.55, vx: e.face * 430, vy: 0, g: 0, r: 20, dmg: 2, life: 2.2, max: 2.2 });
-        e.shots = (e.shots || 0) + 1;
+        e.shots = (e.shots || 0) + 1; e.recoil = 0.25; shake(3);
         if (e.phase === 2 && e.shots % 2 === 1) { e.st = 0.15; } else go('approach');
       }
       break;
@@ -985,6 +985,7 @@ function update(dt) {
     // 没上场的英雄慢慢回血
     G.party.forEach((p, i) => { if (i !== G.active && !p.down) p.hp = Math.min(p.maxHp, p.hp + 0.35 * dt); });
     for (const e of G.enemies) {
+      e.strike = Math.max(0, (e.strike || 0) - dt); e.recoil = Math.max(0, (e.recoil || 0) - dt); // 出手、收招的动作计时
       e.hurtT = Math.max(0, e.hurtT - dt); e.blind = Math.max(0, e.blind - dt); e.eyeX = Math.max(0, e.eyeX - dt);
       e.stun = Math.max(0, e.stun - dt); e.squash = Math.max(0, e.squash - dt);
       if (e.dead) { e.deadT += dt; e.vy += 1500 * dt; e.x += e.vx * dt; e.y += e.vy * dt; continue; }
@@ -1059,6 +1060,7 @@ function drawSprite(name, x, feetY, hM, face, o = {}) {
   if (o.frot) ctx.rotate(o.frot); // 绕脚底转（前倾、后仰）
   if (o.rot) { ctx.translate(0, -h / 2); ctx.rotate(o.rot); ctx.translate(0, h / 2); }
   ctx.scale(face < 0 ? -sx : sx, sy);
+  if (o.glow > 0.5) { ctx.shadowColor = o.glowC || '#ff3030'; ctx.shadowBlur = o.glow; } // 蓄力时身上发光
   if (o.parts && !o.flash) o.parts(ctx, -w / 2, -h, w / im.width);
   else ctx.drawImage(o.flash ? FLASH[name] : im, -w / 2, -h, w, h);
   ctx.restore();
@@ -1201,6 +1203,58 @@ function drawHero(h) {
   // 有冲刺帧时图上自带蓝光拖尾，不再画这块蓝条
   if (h.kind === 'ball' && h.dash > 0 && !fr) { ctx.save(); ctx.globalAlpha = 0.35; ctx.fillStyle = '#46d0ff'; ctx.fillRect(x - h.face * 120, h.y - d.h * 0.7, h.face * 100, d.h * 0.4); ctx.restore(); }
 }
+// 敌人的身体动作（v1.8）：每一招分「蓄力 → 出手 → 收招」。frot = 绕脚底前倾(+)/后仰(-)，dx/dy 位移，sx/sy 拉长压扁，glow 蓄力发光
+function enemyPose(e) {
+  const P = { dx: 0, dy: 0, sx: 1, sy: 1, frot: 0, rot: 0, glow: 0, glowC: '#ff3030', trail: false };
+  const f = e.face, t = G.t, st = e.st || 0, shk = a => Math.sin(t * 80) * a; // shk：蓄力时发抖
+  if (e.type === 'skel') {
+    if (e.wind > 0) { // 举刀往后仰、发抖、身上越来越红
+      const k = 1 - e.wind / 0.38;
+      P.frot = -0.28 * f * ease(k); P.dx = -8 * f * k + shk(1.5 * k); P.sy = 1 + 0.08 * k; P.sx = 1 - 0.05 * k; P.glow = 22 * k;
+    } else if (e.strike > 0) { // 往前扑砍
+      const k = e.strike / 0.22;
+      P.frot = 0.32 * f * k; P.dx = 22 * f * k; P.sx = 1 + 0.12 * k; P.sy = 1 - 0.08 * k;
+    } else if (Math.abs(e.vx) > 20 && e.onGround) { P.dy = -Math.abs(Math.sin(t * 12 + e.x)) * 4; P.frot = 0.06 * f + Math.sin(t * 12 + e.x) * 0.05; }
+    else P.sy = 1 + Math.sin(t * 3 + e.x) * 0.015;
+  } else if (e.type === 'xiaosha') {
+    switch (e.state) {
+      case 'stand': P.sy = 1 + Math.sin(t * 4) * 0.03; break;
+      case 'takeoff': if (st < 0.18) { P.sy = 0.82; P.sx = 1.12; } else { P.sy = 1.1; P.sx = 0.94; P.frot = -0.1 * f; } break; // 先蹲再蹬
+      case 'hover': case 'blindWander': P.sy = 1 + Math.sin(t * 14) * 0.04; P.frot = clamp((e.vx || 0) / 260, -1, 1) * 0.15; break; // 扇翅膀、往飞的方向歪
+      case 'diveWind': { const k = clamp(st / 0.55, 0, 1); // 往后上方抬头、缩起来、发红
+        P.frot = -0.45 * f * ease(k); P.sx = 1 - 0.1 * k; P.sy = 1 + 0.08 * k; P.dx = shk(3 * k); P.glow = 30 * k; break; }
+      case 'dive': P.rot = 0.6 * f; P.sx = 1.12; P.sy = 0.9; P.trail = true; break; // 斜着扎下来
+      case 'landed': if (st < 0.25) { const k = 1 - st / 0.25; P.sx = 1 + 0.3 * k; P.sy = 1 - 0.3 * k; } // 砸地压扁
+        else { P.sy = 1 + Math.sin(t * 10) * 0.05; P.sx = 1 - Math.sin(t * 10) * 0.025; P.frot = 0.12 * f; } break; // 低头喘气（这时最好打）
+      case 'gust': { const ph = (st % 0.55) / 0.55; // 每扇一下：先往后收、再往前推
+        P.frot = (ph < 0.6 ? -0.22 * ease(ph / 0.6) : lerp(-0.22, 0.18, ease((ph - 0.6) / 0.4))) * f; P.sx = ph < 0.6 ? 1 - 0.08 * ph : 1.12; break; }
+      case 'hornWind': { const k = clamp(st / 0.65, 0, 1); // 低头、尖角对准、后腿刨地
+        P.frot = 0.28 * f * ease(k); P.dx = -12 * f * k + shk(2.5 * k); P.sy = 1 - 0.08 * k; P.sx = 1 + 0.05 * k; P.glow = 26 * k; break; }
+      case 'horn': P.rot = 0.25 * f; P.sx = 1.15; P.sy = 0.9; P.dy = -Math.abs(Math.sin(t * 22)) * 6; P.trail = true; break; // 低头猛冲
+      case 'dizzy': P.rot = Math.sin(t * 6) * 0.18; P.sy = 0.92; break;
+      case 'flee': P.frot = -0.25 * f; break;
+    }
+  } else if (e.type === 'xiaofu') {
+    const fast = e.phase === 2 ? 1.25 : 1;
+    switch (e.state) {
+      case 'idle': case 'approach': P.dy = -Math.abs(Math.sin(t * 9)) * 7; P.frot = 0.08 * f + (Math.abs(e.vx) > 20 ? 0.1 * f : 0); break; // 像拳击手一样蹦着
+      case 'comboDash': P.frot = 0.35 * f; P.sx = 1.18; P.sy = 0.9; P.trail = true; break; // 压低身子冲过来
+      case 'combo': { const ph = (st % 0.2) / 0.2, n = Math.floor(st / 0.2); // 每拳：出拳前冲，左右拳交替
+        P.frot = (ph < 0.4 ? 0.3 : 0.3 * (1 - (ph - 0.4) / 0.6)) * f; P.dx = (ph < 0.4 ? 24 * ph / 0.4 : 24 * (1 - (ph - 0.4) / 0.6)) * f;
+        P.sx = 1 + 0.12 * (1 - ph); P.sy = 1 - 0.06 * (1 - ph); P.dy = n % 2 ? -6 : 0; break; }
+      case 'shockWind': { const k = clamp(st / (0.5 / fast), 0, 1); // 往后收手蓄力、发抖、全身发红
+        P.frot = -0.3 * f * ease(k); P.dx = -10 * f * k + shk(2.5 * k); P.sx = 1 - 0.06 * k; P.sy = 1 + 0.06 * k; P.glow = 34 * k; break; }
+      case 'tailWind': { const k = clamp(st / 0.35, 0, 1); P.sy = 1 - 0.14 * k; P.sx = 1 + 0.08 * k; P.frot = -0.2 * f * k; P.dx = shk(2 * k); P.glow = 20 * k; break; } // 蹲下、拧身
+      case 'tail': P.rot = (st / 0.5) * Math.PI * 2 * f; P.sx = 1.12; P.sy = 0.92; P.dy = -14 * Math.sin(Math.min(1, st / 0.5) * Math.PI); P.trail = true; break; // 跳起来转一圈
+      case 'blind': P.rot = Math.sin(t * 5) * 0.12; break;
+    }
+    if (e.recoil > 0) { const k = e.recoil / 0.25; P.frot += -0.2 * f * k; P.dx -= 14 * f * k; } // 发完冲击波往后一震
+    if (e.phase === 2) P.glow = Math.max(P.glow, 14 + Math.sin(t * 9) * 6);
+  }
+  if (e.hurtT > 0) { const k = e.hurtT / 0.12; P.frot -= (e.boss ? 0.08 : 0.18) * f * k; P.dx -= (e.boss ? 4 : 8) * f * k; } // 被打中往后一仰
+  if (e.stun > 0 && !e.boss) P.rot += Math.sin(t * 8) * 0.12; // 晕了左右晃
+  return P;
+}
 function drawEnemy(e) {
   const x = e.x - G.camX;
   if (e.hidden) return;
@@ -1216,14 +1270,30 @@ function drawEnemy(e) {
     return;
   }
   if (e.dead) { rot = e.deadT * e.spin; alpha = Math.max(0, 1 - e.deadT / 1.4); }
+  const P = e.dead ? { dx: 0, dy: 0, sx: 1, sy: 1, frot: 0, rot: 0, glow: 0, trail: false } : enemyPose(e);
+  sx = P.sx; sy = P.sy; rot += P.rot; y += P.dy;
   if (e.squash > 0) { sx = 1.35; sy = 0.45; }
-  if (e.wind > 0) { sx = 0.94; sy = 1.06; }
-  if (e.type === 'skel' && Math.abs(e.vx) > 20 && e.onGround && !e.dead) y -= Math.abs(Math.sin(G.t * 12 + e.x)) * 4;
-  if (e.type === 'xiaosha' && !e.onGround) { sy = 1 + Math.sin(G.t * 14) * 0.03; }
-  if (e.type === 'xiaosha' && (e.state === 'dive' || e.state === 'horn')) rot = e.state === 'dive' ? 0.5 * e.face : 0.2 * e.face;
-  if (e.type === 'xiaofu' && e.state === 'tail') rot = (e.st / 0.5) * Math.PI * 2 * e.face;
-  if (e.punch > 0) { e.punch -= 1 / 60; sx = 1.1; }
-  drawSprite(e.img, x, y, e.hM, e.face, { sx, sy, rot, alpha, flash: e.hurtT > 0 });
+  if (e.punch > 0) e.punch -= 1 / 60;
+  // 残影：俯冲、顶角冲锋、冲到面前、甩尾时身后留影子
+  if (!e.trail) e.trail = [];
+  if (P.trail && !G.paused && !G.hitStop) e.trail.push({ x: e.x + P.dx, y, sx, sy, rot, frot: P.frot, a: 0.4 });
+  for (const g of e.trail) drawSprite(e.img, g.x - G.camX, g.y, e.hM, e.face, { sx: g.sx, sy: g.sy, rot: g.rot, frot: g.frot, alpha: g.a });
+  if (!G.paused && !G.hitStop) { for (const g of e.trail) g.a -= 0.06; e.trail = e.trail.filter(g => g.a > 0).slice(-6); }
+  // 小福第二阶段：身上一圈红色怒气
+  if (e.type === 'xiaofu' && e.phase === 2 && !e.dead) {
+    const r = e.h * 0.62 * (1 + Math.sin(G.t * 9) * 0.05);
+    const gr = ctx.createRadialGradient(x, y - e.h * 0.5, r * 0.3, x, y - e.h * 0.5, r);
+    gr.addColorStop(0, 'rgba(255,40,60,0)'); gr.addColorStop(0.7, 'rgba(255,40,60,0.18)'); gr.addColorStop(1, 'rgba(255,40,60,0)');
+    ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(x, y - e.h * 0.5, r, 0, 7); ctx.fill();
+  }
+  // 冲击波蓄力：手前面聚起一团越来越大的红光
+  if (e.type === 'xiaofu' && e.state === 'shockWind') {
+    const k = clamp(e.st / (e.phase === 2 ? 0.4 : 0.5), 0, 1), hx = x + e.face * (34 - 8 * k), hy = y - e.h * 0.55;
+    ctx.save(); ctx.globalAlpha = 0.5 + 0.5 * k; ctx.shadowColor = '#ff2040'; ctx.shadowBlur = 20;
+    ctx.fillStyle = '#ff4d6d'; ctx.beginPath(); ctx.arc(hx, hy, 6 + 16 * k + Math.sin(G.t * 40) * 2, 0, 7); ctx.fill();
+    ctx.fillStyle = '#fff'; ctx.beginPath(); ctx.arc(hx, hy, 3 + 6 * k, 0, 7); ctx.fill(); ctx.restore();
+  }
+  drawSprite(e.img, x + P.dx, y, e.hM, e.face, { sx, sy, rot, frot: P.frot, alpha, flash: e.hurtT > 0, glow: P.glow, glowC: P.glowC });
   if (e.dead) return;
   const top = y - e.h * sy;
   if (e.wind > 0 || ['diveWind', 'hornWind', 'shockWind', 'tailWind'].includes(e.state)) txt('!', x, top - 18, 30, '#ff4040', 'center', '#fff', 5);
